@@ -1,7 +1,7 @@
 ---
 name: gameiq
 display_name: Game IQ project index
-description: Query the Game IQ index of THIS Unreal project (assets, Blueprints with pseudocode, C++ classes and function bodies, config, design docs, level actors, Level Sequences, DataTable rows, and the reference graph between them) instead of grepping binary .uasset files or reading the tree file by file. Use for "where is X used / who references X", "is this asset unused", "what loads this by path", "which sequences play this animation", "biggest textures", "where is this line of dialogue", "what does this Blueprint do", "what changed since commit X", "what breaks if I rename X", and doc search. Works in the editor (16 GameIQ.GameIQService tools) and without it (scripts/gameiq_query.py, read-only).
+description: Query the Game IQ index of THIS Unreal project (assets, Blueprints, C++ classes and function bodies, config, design docs, level actors, Level Sequences, DataTable rows, and the reference graph between them) instead of grepping binary .uasset files or reading the tree file by file. Use for "where is X used / who references X", "is this asset unused", "what loads this by path", "which sequences play this animation", "biggest textures", "where is this line of dialogue", "what changed since commit X", "what breaks if I rename X", and doc search. Works in the editor (15 GameIQ.GameIQService tools) and without it (scripts/gameiq_query.py, read-only).
 keywords:
   - gameiq
   - index
@@ -33,7 +33,6 @@ what reading the tree file by file answers slowly.
 | What breaks if I delete or rename it | `Impact(id)` |
 | Which assets are unused | `ProjectStats("unused")` — `unused` plus `possiblyLoadedByPath` (named only by a C++ `/Game/...` literal) |
 | Biggest assets / what bloats the build | `ProjectStats("largest")`, `ProjectStats("largest:Texture2D")` |
-| What does this Blueprint do | `GetBlueprintContext("/Game/Path/BP_X")` (pseudocode per graph) |
 | Which sequences play this animation or sound, who is on screen at 14 s | `References(animId, "in", EdgeType="plays-anim")`; the sequence's `timeline` chunk via `GetEntity` |
 | Where is this line of dialogue / this DataTable row | `Search("I was in the makeup trailer", Kind="datatable-row")` |
 | What changed since a commit, a snapshot or a time | `Changes("HEAD~3")`, `Changes("2026-11-14T18:00:00Z")` |
@@ -94,11 +93,11 @@ works wherever a Python 3.8+ is on PATH.
 Never `grep -a` the database file. The project may git-ignore the plugin folder (a nested clone):
 `rg --no-ignore <pattern> <plugin dir>` searches its source.
 
-## The 16 tools (toolset `GameIQ.GameIQService`)
+## The 15 tools (toolset `GameIQ.GameIQService`)
 
 `Search(query, kind, limit, offset, pathPrefix)`, `GetEntity(id)`, `Children(id, classFilter, limit, offset)`,
 `References(id, direction, depth, edgeType, kind, offset)`, `Impact(id, limit)`,
-`Explain(topic, detailLevel, maxChars, kinds, depth, format)`, `GetBlueprintContext(idOrPath, detailLevel, maxChars, format)`,
+`Explain(topic, detailLevel, maxChars, kinds, depth, format)`,
 `ExportGraph(topicOrId, format, direction, depth, edgeTypes, kinds, maxNodes)`,
 `CreateSnapshot(name, metadataJson)`, `ListSnapshots(limit)`, `DeleteSnapshot(id)`,
 `Changes(sinceSnapshot, untilSnapshot, kind, pathPrefix, limit, offset)`, `ProjectStats(facet)`,
