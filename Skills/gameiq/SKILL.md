@@ -86,7 +86,7 @@ plugin's folder, the one holding `GameIQ.uplugin`: it is named after the clone (
 
 The `.cmd` wrapper (PowerShell, Git Bash; cmd.exe wants backslashes) and `sh <plugin dir>/scripts/gameiq_query.sh`
 (Linux, macOS) find a Python 3 by themselves: `GAMEIQ_PYTHON`, `python`, `python3`, `py -3`, then the
-engine's bundled `Engine/Binaries/ThirdParty/Python3/<platform>` interpreter (engine from the
+engine's bundled `Engine/Binaries/ThirdParty/Python3/3.13/<platform>` interpreter (engine from the
 `.uproject`'s `EngineAssociation`, or the engine the plugin sits in). `python <plugin dir>/scripts/gameiq_query.py`
 works wherever a Python 3.8+ is on PATH.
 

@@ -74,15 +74,16 @@ static FString GameIQAgentPluginDir(const FString& PluginDir, const FString& Pro
 	return Full;
 }
 
-/** The engine's bundled Python 3: the fallback interpreter when none is on PATH (issue #40). */
+/** The engine's bundled Python 3: the fallback interpreter when none is on PATH (issue #40).
+ *  UE 5.9 keeps it in a versioned folder (Engine/Source/ThirdParty/Python3/PythonVersions.txt). */
 static FString GameIQEnginePython()
 {
 #if PLATFORM_WINDOWS
-	const TCHAR* Relative = TEXT("Binaries/ThirdParty/Python3/Win64/python.exe");
+	const TCHAR* Relative = TEXT("Binaries/ThirdParty/Python3/3.13/Win64/python.exe");
 #elif PLATFORM_MAC
-	const TCHAR* Relative = TEXT("Binaries/ThirdParty/Python3/Mac/bin/python3");
+	const TCHAR* Relative = TEXT("Binaries/ThirdParty/Python3/3.13/Mac/bin/python3");
 #else
-	const TCHAR* Relative = TEXT("Binaries/ThirdParty/Python3/Linux/bin/python3");
+	const TCHAR* Relative = TEXT("Binaries/ThirdParty/Python3/3.13/Linux/bin/python3");
 #endif
 	FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::EngineDir(), Relative));
 	FPaths::NormalizeFilename(Path);

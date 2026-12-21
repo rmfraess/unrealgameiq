@@ -8,13 +8,16 @@
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "GameIQCommon.ps1")
 
-$relative = "Engine\Binaries\ThirdParty\Python3\Win64\python.exe"
+# UE 5.9 keeps Python in a versioned folder; 5.8 and older do not.
+$relatives = @("3.13\Win64", "Win64") | ForEach-Object { "Engine\Binaries\ThirdParty\Python3\$_\python.exe" }
 $pluginDir = Split-Path $PSScriptRoot -Parent
 
 $dir = $pluginDir
 while ($dir) {
-    $candidate = Join-Path $dir $relative
-    if (Test-Path $candidate -PathType Leaf) { Write-Output $candidate; exit 0 }
+    foreach ($relative in $relatives) {
+        $candidate = Join-Path $dir $relative
+        if (Test-Path $candidate -PathType Leaf) { Write-Output $candidate; exit 0 }
+    }
     $dir = Split-Path $dir -Parent
 }
 
@@ -23,8 +26,11 @@ while ($dir) {
     $uproject = @(Get-ChildItem -Path $dir -Filter "*.uproject" -File -ErrorAction SilentlyContinue) | Select-Object -First 1
     if ($uproject) {
         try {
-            $candidate = Join-Path (Resolve-GameIQEngine $uproject.FullName) $relative
-            if (Test-Path $candidate -PathType Leaf) { Write-Output $candidate; exit 0 }
+            $engine = Resolve-GameIQEngine $uproject.FullName
+            foreach ($relative in $relatives) {
+                $candidate = Join-Path $engine $relative
+                if (Test-Path $candidate -PathType Leaf) { Write-Output $candidate; exit 0 }
+            }
         } catch {}
         break
     }

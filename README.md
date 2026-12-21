@@ -149,7 +149,7 @@ With the editor closed or held by someone else, the same queries run from the co
 `gameiq_query.cmd` (PowerShell, Git Bash; in cmd.exe write the path with backslashes) and
 `sh <plugin dir>/scripts/gameiq_query.sh` (Linux, macOS) find a Python 3.8+ by themselves: `GAMEIQ_PYTHON`,
 `python`, `python3`, `py -3`, then the Unreal Engine's bundled interpreter
-(`Engine/Binaries/ThirdParty/Python3/<platform>`; the engine is the one above the plugin, else the one the
+(`Engine/Binaries/ThirdParty/Python3/3.13/<platform>`; the engine is the one above the plugin, else the one the
 `.uproject`'s `EngineAssociation` names). With a Python on PATH, `python <plugin dir>/scripts/gameiq_query.py ...`
 is the same thing. A project that keeps the plugin as a nested clone usually git-ignores its folder, so
 `rg` skips it: use `rg --no-ignore <pattern> <plugin dir>`.

@@ -18,7 +18,7 @@ for /f "usebackq delims=" %%P in (`powershell -NoProfile -ExecutionPolicy Bypass
 if defined ENGINE_PYTHON call :try "%ENGINE_PYTHON%" && goto run
 
 >&2 echo gameiq_query: no Python 3.8+ found (tried GAMEIQ_PYTHON, python, python3, py -3 and the engine's bundled Python).
->&2 echo Set GAMEIQ_PYTHON to a python.exe, e.g. ^<engine^>\Engine\Binaries\ThirdParty\Python3\Win64\python.exe
+>&2 echo Set GAMEIQ_PYTHON to a python.exe, e.g. ^<engine^>\Engine\Binaries\ThirdParty\Python3\3.13\Win64\python.exe
 exit /b 9009
 
 :try

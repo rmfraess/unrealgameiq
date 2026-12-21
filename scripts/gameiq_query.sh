@@ -26,11 +26,19 @@ case "$(uname -s)" in
         ;;
     *)
         case "$(uname -s)" in Darwin) platform=Mac ;; *) platform=Linux ;; esac
-        relative="Engine/Binaries/ThirdParty/Python3/$platform/bin/python3"
+        # Print the bundled Python under an engine root: UE 5.9 keeps it in a versioned folder, 5.8 and older do not.
+        bundled() {
+            for sub in "3.13/$platform" "$platform"; do
+                if [ -x "$1/Engine/Binaries/ThirdParty/Python3/$sub/bin/python3" ]; then
+                    echo "$1/Engine/Binaries/ThirdParty/Python3/$sub/bin/python3"; return 0
+                fi
+            done
+            return 1
+        }
         plugin_dir=$(dirname "$here")
         dir=$plugin_dir
         while [ -n "$dir" ] && [ "$dir" != "/" ]; do
-            if [ -x "$dir/$relative" ]; then engine_python="$dir/$relative"; break; fi
+            if engine_python=$(bundled "$dir"); then break; fi
             dir=$(dirname "$dir")
         done
         if [ -z "$engine_python" ]; then
@@ -43,8 +51,8 @@ case "$(uname -s)" in
                     for root in \
                         "$(sed -n "s/^$assoc=//p" "$HOME/.config/Epic/UnrealEngine/Install.ini" 2>/dev/null | head -n 1)" \
                         "/Users/Shared/Epic Games/UE_$assoc" "$HOME/UnrealEngine/UE_$assoc"; do
-                        if [ -n "$assoc" ] && [ -n "$root" ] && [ -x "$root/$relative" ]; then
-                            engine_python="$root/$relative"; break
+                        if [ -n "$assoc" ] && [ -n "$root" ] && engine_python=$(bundled "$root"); then
+                            break
                         fi
                     done
                     break
@@ -57,5 +65,5 @@ esac
 if [ -n "$engine_python" ] && usable "$engine_python"; then exec "$engine_python" "$script" "$@"; fi
 
 echo "gameiq_query: no Python 3.8+ found (tried GAMEIQ_PYTHON, python3, python, py -3 and the engine's bundled Python)." >&2
-echo "Set GAMEIQ_PYTHON to an interpreter, e.g. <engine>/Engine/Binaries/ThirdParty/Python3/<platform>/bin/python3" >&2
+echo "Set GAMEIQ_PYTHON to an interpreter, e.g. <engine>/Engine/Binaries/ThirdParty/Python3/3.13/<platform>/bin/python3" >&2
 exit 127
