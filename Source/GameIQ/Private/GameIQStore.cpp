@@ -467,7 +467,7 @@ void FGameIQStore::GetCounts(int64& OutEntities, int64& OutEdges, int64& OutChun
 		return N;
 	};
 	OutEntities = CountOf(TEXT("SELECT COUNT(*) FROM entities"));
-	OutEdges = CountOf(TEXT("SELECT COUNT(*) FROM edges"));
+	OutEdges = CountOf(TEXT("SELECT COUNT(*) FROM edges WHERE type <> 'external-packages'"));
 	OutChunks = CountOf(TEXT("SELECT COUNT(*) FROM chunks"));
 }
 

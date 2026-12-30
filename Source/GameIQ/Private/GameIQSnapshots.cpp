@@ -292,7 +292,7 @@ namespace
 	{
 		TMap<FString, FEdgeRow> Rows;
 		FSQLitePreparedStatement Stmt = Db.PrepareStatement(TEXT(
-			"SELECT src,dst,type,COALESCE(attrs,'') AS attrs FROM edges ORDER BY src,dst,type"));
+			"SELECT src,dst,type,COALESCE(attrs,'') AS attrs FROM edges WHERE type <> 'external-packages' ORDER BY src,dst,type"));
 		if (!Stmt.IsValid()) { return Rows; }
 		while (Stmt.Step() == ESQLitePreparedStatementStepResult::Row)
 		{

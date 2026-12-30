@@ -71,6 +71,8 @@ def find_db(args):
 def open_ro(path):
     con = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
     con.row_factory = sqlite3.Row
+    # As GameIQDiskGap::HideExternalRecords: shadow `edges`, so no query sees the per-level records.
+    con.execute("CREATE TEMP VIEW edges AS SELECT * FROM main.edges WHERE type <> 'external-packages'")
     con.execute("PRAGMA query_only=1")
     return con
 
@@ -564,19 +566,67 @@ def docs_fingerprint(root):
     return hashlib.md5("".join(lines).encode("ascii", "replace")).hexdigest()
 
 
+def level_of_external(package):
+    return re.sub("/__ExternalActors__/", "/", package.rsplit("/", 3)[0], flags=re.I)
+
+
 def disk_packages(root):
+    """Mirror of GameIQDiskGap::DiskPackages: assets, {level: external actor packages}, external objects."""
     content = Path(root) / "Content"
-    out = set()
+    out, external, objects = set(), {}, 0
     if not content.is_dir():
-        return out
+        return out, external, objects
     for dirpath, _, filenames in os.walk(content):
         for f in filenames:
             if f.lower().endswith((".uasset", ".umap")):
                 rel = (Path(dirpath) / f).relative_to(content).as_posix()
-                if "__ExternalActors__/" in rel or "__ExternalObjects__/" in rel:
-                    continue
-                out.add("/Game/" + rel.rsplit(".", 1)[0])
-    return out
+                package = "/Game/" + rel.rsplit(".", 1)[0]
+                if "__externalobjects__/" in rel.lower():
+                    objects += 1
+                elif "__externalactors__/" not in rel.lower():
+                    out.add(package)
+                elif rel.lower().endswith(".uasset"):
+                    external.setdefault(level_of_external(package).lower(), []).append(package)
+    return out, external, objects
+
+
+def external_hash(names):
+    """Mirror of GameIQDiskGap::ExternalHash: ASCII-only lower case, UTF-16 order, UTF-8 bytes."""
+    lower = [re.sub("[A-Z]+", lambda m: m[0].lower(), n) for n in names]
+    return hashlib.md5("\n".join(sorted(lower, key=lambda n: n.encode("utf-16-be"))).encode("utf-8")).hexdigest()
+
+
+def external_gap(names, record):
+    """Mirror of GameIQDiskGap::ExternalGap."""
+    if record is None:
+        return f"{len(names)} on disk, no complete record: rebuild" if names else ""
+    if record["shallow"]:
+        return f"{len(names)} under shallowPaths, never read"
+    if record["hash"] != external_hash(names):
+        return f"{len(names)} on disk, {record['packages']} at the last build, not the same packages: rebuild"
+    return f"{record['failed']} did not load, repair and rebuild: {record['failedNames']}" if record["failed"] else ""
+
+
+def external_actors(con, assets, external, objects, problems):
+    """Mirror of GameIQDiskGap::CompareExternal; level names compare without case, as there."""
+    records = {r[0].lower(): json.loads(r[1]) for r in
+               con.execute("SELECT substr(src, 7), attrs FROM main.edges WHERE type = 'external-packages'")}
+    levels = {p.lower(): p for p in assets}
+    broken, never_read = [], []
+    for key, level in levels.items():
+        record = records.get(key)
+        gap = external_gap(external.get(key, []), record)
+        if gap:
+            (never_read if record and record["shallow"] else broken).append(f"{level}: {gap}")
+    if broken:
+        problems.append(f"rebuild needed for external actors of {len(broken)} levels (see externalActors.levels) — run GameIQ.Rebuild")
+    known = [records[k] for k in records if k in levels]
+    return {
+        "diskPackages": sum(len(v) for k, v in external.items() if k in levels),
+        "actors": sum(r["actors"] for r in known), "notActors": sum(r["notActors"] for r in known),
+        "withoutLevel": sum(len(v) for k, v in external.items() if k not in levels), "externalObjectsNotChecked": objects,
+        "levels": sorted(broken, key=str.lower)[:20], "neverRead": sorted(never_read, key=str.lower)[:20],
+    }
 
 
 def folder_of(package):
@@ -605,7 +655,7 @@ def cmd_doctor(con, a):
                                           "FROM entities GROUP BY producer ORDER BY count DESC")
         indexed = {r[0] for r in con.execute(
             "SELECT substr(id, 7) FROM entities WHERE id LIKE 'asset:/Game/%' AND parent IS NULL")}
-        on_disk = disk_packages(root)
+        on_disk, external, external_objects = disk_packages(root)
         miss = sorted(p for p in on_disk if p not in indexed)
         gone = sorted(p for p in indexed if on_disk and p not in on_disk
                       and "/__ExternalActors__/" not in p and "/__ExternalObjects__/" not in p)
@@ -623,6 +673,7 @@ def cmd_doctor(con, a):
                             "— open the editor (the startup catch-up scan adds them) or run GameIQ.Rebuild")
         if gone:
             problems.append(f"{len(gone)} indexed assets no longer exist on disk — the startup catch-up scan or GameIQ.Rebuild removes them")
+        payload["externalActors"] = external_actors(con, on_disk, external, external_objects, problems)
     stored = root / ".gameiq" / "extract" / "docs.fingerprint"
     if stored.is_file():
         changed = docs_fingerprint(root) != stored.read_text(encoding="utf-8-sig").strip()
@@ -900,13 +951,15 @@ def main(argv=None):
 
     a = p.parse_args(argv)
     a.db_path = find_db(a)
-    con = open_ro(a.db_path)
+    con = None
     try:
+        con = open_ro(a.db_path)
         result = a.fn(con, a)
     except sqlite3.Error as e:
         result = {"error": f"sqlite: {e}"}
     finally:
-        con.close()
+        if con:
+            con.close()
     sys.stdout.reconfigure(encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False, indent=None if a.compact else 2, default=str))
     return 0 if "error" not in result else 1

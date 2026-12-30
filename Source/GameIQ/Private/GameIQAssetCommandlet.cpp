@@ -2,6 +2,7 @@
 
 #include "GameIQAssetCommandlet.h"
 #include "GameIQActorMaterials.h"
+#include "GameIQActorTransform.h"
 
 #include "Animation/Skeleton.h"
 #include "AssetRegistry/ARFilter.h"
@@ -41,6 +42,7 @@
 #include "GameIQHash.h"
 #include "GameIQJson.h"
 #include "GameIQPaths.h"
+#include "GameIQProjectChecks.h"
 #include "GameIQStore.h"
 #include "GameIQTextUtil.h"
 #include "HAL/FileManager.h"
@@ -669,6 +671,13 @@ namespace
 		return GenericActorDetail(O, Actor, ActorId, OutJson);
 	}
 
+	void RecordExternalPackages(FOut& O, const FString& Level, const TSet<FString>& Actors, const TSet<FString>& NotActors, bool bShallow)
+	{
+		const FString Root = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
+		const TSharedPtr<FJsonObject> Edge = GameIQDiskGap::MakeExternalRecord(Root, Level, Actors, NotActors, bShallow);
+		if (Edge) { O.Edges.Add(MakeShared<FJsonValueObject>(Edge)); }
+	}
+
 	void RecipeLevel(FOut& O, UWorld* World, const FString& Id, const FString& Name, bool bIncludeExternalActors)
 	{
 		ULevel* Level = World->PersistentLevel;
@@ -681,6 +690,7 @@ namespace
 		TMap<FString, int32> ClassCounts;
 		TMap<FString, TArray<const AActor*>> ByClass;
 		TSet<const AActor*> Seen;
+		TSet<FString> ExternalActors, ExternalOthers; // packages
 		int32 Total = 0;
 		int32 SkippedInfra = 0;
 
@@ -693,6 +703,7 @@ namespace
 			if (Seen.Contains(Actor)) { return; }
 			Seen.Add(Actor);
 			++Total;
+			if (Actor->IsPackageExternal()) { ExternalActors.Add(Actor->GetPackage()->GetName()); }
 			const FString ClassName = Actor->GetClass()->GetName();
 			ClassCounts.FindOrAdd(ClassName)++;
 
@@ -729,9 +740,12 @@ namespace
 				ARM.Get().GetAssets(Filter, ExtAssets);
 				for (const FAssetData& AD : ExtAssets)
 				{
-					if (AActor* Actor = Cast<AActor>(AD.GetAsset())) { CollectActor(Actor); ++External; }
+					UObject* Loaded = AD.GetAsset();
+					if (AActor* Actor = Cast<AActor>(Loaded)) { CollectActor(Actor); ++External; }
+					else if (Loaded) { ExternalOthers.Add(AD.PackageName.ToString()); }
 				}
 			}
+			RecordExternalPackages(O, LevelPackage, ExternalActors, ExternalOthers, /*bShallow=*/false);
 		}
 
 		// Pass 2 — one `places` edge per class (not per actor), and remember each class's target id
@@ -757,7 +771,7 @@ namespace
 			const FString ActorId = FString::Printf(TEXT("%s::actor::%s"), *Id, *Actor->GetName());
 			TSharedRef<FJsonObject> D = MakeShared<FJsonObject>();
 			D->SetStringField(TEXT("class"), ClassName);
-			D->SetStringField(TEXT("location"), Actor->GetActorLocation().ToString());
+			D->SetStringField(TEXT("location"), GameIQActorTransform::WorldTransform(Actor->GetRootComponent()).GetLocation().ToString());
 			FString Detail = ActorDetail(O, Actor, ActorId, D);
 			const FString Materials = ActorMaterials(O, Actor, ActorId, D);
 			if (!Materials.IsEmpty())
@@ -1193,6 +1207,13 @@ int32 UGameIQAssetsCommandlet::Main(const FString& Params)
 		? TMap<FString, FString>()
 		: GameIQHash::LoadSignatureCache(HashCachePath, DbGeneration);
 	const bool bDeltaMode = PrevSigs.Num() > 0;
+	GameIQDiskGap::FRecords ExternalRecords;
+	FSQLiteDatabase IndexDb;
+	if (IndexDb.Open(*FGameIQStore::DefaultDbPath(), ESQLiteDatabaseOpenMode::ReadOnly))
+	{
+		ExternalRecords = GameIQDiskGap::ReadExternalRecords(IndexDb);
+		IndexDb.Close();
+	}
 	TMap<FString, FString> NewSigs;
 	NewSigs.Reserve(PrevSigs.Num());
 
@@ -1277,7 +1298,8 @@ int32 UGameIQAssetsCommandlet::Main(const FString& Params)
 		{
 			if (const FString* Prev = PrevSigs.Find(Id))
 			{
-				if (*Prev == Sig)
+				if (*Prev == Sig && (Data.AssetClassPath != UWorld::StaticClass()->GetClassPathName()
+					|| GameIQDiskGap::ExternalGap(GameIQDiskGap::LevelExternal(ProjectRoot, PackageName), ExternalRecords.FindRef(PackageName)).IsEmpty()))
 				{
 					NewSigs.Add(Id, Sig);
 					++Skipped;
@@ -1301,6 +1323,7 @@ int32 UGameIQAssetsCommandlet::Main(const FString& Params)
 		if (!bHandled && (GameIQWalk::IsShallowPackage(PackageName, ShallowPaths) || !ClassNeedsLoad(ClassName)))
 		{
 			ExtractFromTags(O, Data, Id, AssetName);
+			if (ClassName == TEXT("World")) { RecordExternalPackages(O, PackageName, {}, {}, /*bShallow=*/true); }
 			bHandled = true;
 			++TagOnly;
 		}

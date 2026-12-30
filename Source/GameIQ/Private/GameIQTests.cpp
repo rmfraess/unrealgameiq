@@ -3,9 +3,17 @@
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "Components/StaticMeshComponent.h"
+#include "Animation/Skeleton.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/Level.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/World.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSocket.h"
 #include "Engine/StaticMeshActor.h"
 #include "GameIQActorMaterials.h"
+#include "GameIQActorTransform.h"
+#include "GameIQAssetCommandlet.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "GameIQCppParse.h"
 #include "GameIQDocText.h"
@@ -22,6 +30,8 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
+#include "Modules/ModuleManager.h"
+#include "ReferenceSkeleton.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "SQLiteDatabase.h"
@@ -1490,6 +1500,231 @@ bool FGameIQActorMaterialsTest::RunTest(const FString& Parameters)
 
 	TestEqual(TEXT("a null actor lists none"),
 		GameIQActorMaterials::Collect(static_cast<const AActor*>(nullptr), KeepAll).Num(), 0);
+	return true;
+}
+
+/** WOTLab #196: the level recipe reads levels that are loaded but not initialised, where no component is
+ *  registered and GetActorLocation() is 0,0,0. The indexed location must still be the world position. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGameIQActorLocationTest, "GameIQ.Assets.UnregisteredActorLocations",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FGameIQActorLocationTest::RunTest(const FString& Parameters)
+{
+	UPackage* Pkg = CreatePackage(TEXT("/Game/__GameIQTest/L_Locations"));
+	UWorld* World = NewObject<UWorld>(Pkg, TEXT("L_Locations"), RF_Transient);
+	World->PersistentLevel = NewObject<ULevel>(World, TEXT("PersistentLevel"), RF_Transient);
+	UStaticMesh* Mesh = NewObject<UStaticMesh>(Pkg, NAME_None, RF_Transient);
+	UStaticMeshSocket* Socket = NewObject<UStaticMeshSocket>(Mesh);
+	Socket->SocketName = TEXT("Top");
+	Socket->RelativeLocation = FVector(0, 0, 50);
+	Mesh->AddSocket(Socket);
+	TArray<UObject*> Garbage = { Socket, Mesh, World->PersistentLevel, World, Pkg };
+	ON_SCOPE_EXIT { for (UObject* Obj : Garbage) { Obj->ClearFlags(RF_Standalone); Obj->MarkAsGarbage(); } };
+
+	auto Add = [&](const TCHAR* Name, const FVector& Location, AStaticMeshActor* Parent, FName SocketName = NAME_None)
+	{
+		AStaticMeshActor* Actor = NewObject<AStaticMeshActor>(World->PersistentLevel, Name, RF_Transient);
+		USceneComponent* Root = Actor->GetRootComponent();
+		Root->SetRelativeLocation_Direct(Location);
+		if (Parent) { Root->SetupAttachment(Parent->GetRootComponent(), SocketName); }
+		World->PersistentLevel->Actors.Add(Actor);
+		Garbage.Insert({ Root, Actor }, 0);
+		return Actor;
+	};
+	AStaticMeshActor* Base = Add(TEXT("Base"), FVector(1000, 200, 30), nullptr);
+	Base->GetRootComponent()->SetRelativeRotation_Direct(FRotator(0, 90, 0));
+	Base->GetRootComponent()->SetRelativeScale3D_Direct(FVector(2));
+	Base->GetStaticMeshComponent()->SetStaticMesh(Mesh);
+	AStaticMeshActor* Child = Add(TEXT("Child"), FVector(100, 0, 0), Base);
+	Add(TEXT("Grandchild"), FVector(0, 0, 10), Child);
+	Add(TEXT("OnSocket"), FVector(1, 0, 0), Base, TEXT("Top"));
+	Add(TEXT("Absolute"), FVector(7, 8, 9), Base)->GetRootComponent()->SetUsingAbsoluteLocation(true);
+	Add(TEXT("NoRoot"), FVector(5, 5, 5), nullptr)->SetRootComponent(nullptr);
+	if (!TestFalse(TEXT("nothing is registered"), Base->GetRootComponent()->IsRegistered())) { return false; }
+
+	TArray<TSharedPtr<FJsonValue>> Entities, Edges, Chunks;
+	GameIQAsset::ExtractAsset(World, Entities, Edges, Chunks, nullptr, /*bIncludeExternalActors=*/false);
+	TMap<FString, FString> Found;
+	for (const TSharedPtr<FJsonValue>& V : Entities)
+	{
+		Found.Add(V->AsObject()->GetStringField(TEXT("id")).RightChop(FString(TEXT("asset:/Game/__GameIQTest/L_Locations::actor::")).Len()),
+			V->AsObject()->GetObjectField(TEXT("detail"))->GetStringField(TEXT("location")));
+	}
+	const TArray<TPair<FString, FVector>> Expected = {
+		{ TEXT("Base"), FVector(1000, 200, 30) },
+		{ TEXT("Child"), FVector(1000, 400, 30) },      // 100 along the parent's X: turned to world Y, scaled by 2
+		{ TEXT("Grandchild"), FVector(1000, 400, 50) }, // two levels up
+		{ TEXT("OnSocket"), FVector(1000, 202, 130) },
+		{ TEXT("Absolute"), FVector(7, 8, 9) },
+		{ TEXT("NoRoot"), FVector::ZeroVector },
+	};
+	for (const TPair<FString, FVector>& E : Expected)
+	{
+		FVector Location(-1);
+		Location.InitFromString(Found.FindRef(E.Key));
+		TestTrue(FString::Printf(TEXT("%s at %s, indexed %s"), *E.Key, *E.Value.ToString(), *Found.FindRef(E.Key)),
+			Location.Equals(E.Value, 0.01));
+	}
+	TestFalse(TEXT("the package stays clean"), Pkg->IsDirty());
+	return true;
+}
+
+/** WOTLab #196: dynamic mesh components keep their materials in BaseMaterials, not OverrideMaterials. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGameIQDynamicMeshMaterialsTest, "GameIQ.Assets.DynamicMeshMaterials",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FGameIQDynamicMeshMaterialsTest::RunTest(const FString& Parameters)
+{
+	FModuleManager::Get().LoadModule(TEXT("GeometryFramework"));
+	UClass* Class = FindObject<UClass>(nullptr, TEXT("/Script/GeometryFramework.DynamicMeshComponent"));
+	if (!TestNotNull(TEXT("dynamic mesh component class"), Class)) { return false; }
+	UPackage* Pkg = GetTransientPackage();
+	AActor* Actor = NewObject<AActor>(Pkg);
+	UMeshComponent* Comp = NewObject<UMeshComponent>(Actor, Class, TEXT("Dynamic"));
+	UMaterialInstanceConstant* Mat = NewObject<UMaterialInstanceConstant>(Pkg);
+	ON_SCOPE_EXIT { for (UObject* Obj : TArray<UObject*>{ Comp, Actor, Mat }) { Obj->MarkAsGarbage(); } };
+	Comp->SetMaterial(1, Mat); // slot 0 stays null: not listed
+
+	const TArray<GameIQActorMaterials::FEntry> Found =
+		GameIQActorMaterials::Collect(Actor, [](const UMaterialInterface*) { return true; });
+	if (!TestEqual(TEXT("one material"), Found.Num(), 1)) { return false; }
+	TestEqual(TEXT("slot"), Found[0].Slot, 1);
+	TestEqual(TEXT("kind"), FString(Found[0].Kind), FString(TEXT("material-override")));
+	TestTrue(TEXT("material"), Found[0].Material == Mat);
+	return true;
+}
+
+/** WOTLab #196: a socket on a virtual bone. GetComposedRefPoseMatrix(FName) would index past the raw bones. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGameIQVirtualBoneTest, "GameIQ.Assets.VirtualBoneAttachment",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FGameIQVirtualBoneTest::RunTest(const FString& Parameters)
+{
+	UPackage* Pkg = GetTransientPackage();
+	USkeletalMesh* Mesh = NewObject<USkeletalMesh>(Pkg);
+	USkeleton* Skeleton = NewObject<USkeleton>(Pkg);
+	AActor* Actor = NewObject<AActor>(Pkg);
+	USkeletalMeshComponent* Parent = NewObject<USkeletalMeshComponent>(Actor);
+	USceneComponent* Child = NewObject<USceneComponent>(Actor);
+	ON_SCOPE_EXIT { for (UObject* Obj : TArray<UObject*>{ Child, Parent, Actor, Mesh, Skeleton }) { Obj->MarkAsGarbage(); } };
+	{
+		FReferenceSkeletonModifier Bones(Mesh->GetRefSkeleton(), Skeleton);
+		Bones.Add(FMeshBoneInfo(TEXT("Root"), TEXT("Root"), INDEX_NONE), FTransform::Identity);
+		Bones.Add(FMeshBoneInfo(TEXT("Hand"), TEXT("Hand"), 0), FTransform(FVector(0, 0, 50)));
+	}
+	Mesh->SetSkeleton(Skeleton);
+	Skeleton->MergeAllBonesToBoneTree(Mesh, /*bShowProgress=*/false);
+	FName Virtual;
+	Skeleton->AddNewVirtualBone(TEXT("Root"), TEXT("Hand"), Virtual);
+	Mesh->GetRefSkeleton().RebuildRefSkeleton(Skeleton, /*bRebuildNameMap=*/true);
+	Mesh->CalculateInvRefMatrices();
+	if (!TestTrue(TEXT("the bone is virtual"), Mesh->GetRefSkeleton().FindBoneIndex(Virtual) >= Mesh->GetRefSkeleton().GetRawBoneNum())) { return false; }
+
+	Parent->SetSkinnedAssetAndUpdate(Mesh, /*bReinitPose=*/false);
+	Parent->SetRelativeLocation_Direct(FVector(100, 0, 0));
+	Child->SetRelativeLocation_Direct(FVector(1, 0, 0));
+	Child->SetupAttachment(Parent, TEXT("Hand"));
+	TestEqual(TEXT("raw bone: reference pose"), GameIQActorTransform::WorldTransform(Child).GetLocation(), FVector(101, 0, 50));
+	Child->SetupAttachment(Parent, Virtual);
+	TestEqual(TEXT("virtual bone: the component"), GameIQActorTransform::WorldTransform(Child).GetLocation(), FVector(101, 0, 0));
+	return true;
+}
+
+/** WOTLab #196: Doctor checks the external actor packages per level, and a level with a gap is read again. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGameIQDoctorExternalActorsTest, "GameIQ.Query.DoctorExternalActors",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FGameIQDoctorExternalActorsTest::RunTest(const FString& Parameters)
+{
+	using namespace GameIQTestUtil;
+	// The value external_hash in gameiq_query.py gives for these names.
+	TestEqual(TEXT("hash matches Python"), GameIQDiskGap::ExternalHash({ TEXT("/Game/b_Z"), TEXT("/Game/bA"), TEXT("/Game/\u00C4x"), TEXT("/Game/B1") }),
+		FString(TEXT("314360e241e869be39f53db2bf3d26e7")));
+
+	const FString Root = TempDir(TEXT("doctorexternal"));
+	const FString Ext = Root / TEXT("Content/__ExternalActors__/Maps/L_Main");
+	const FString Pkg = TEXT("/Game/__ExternalActors__/Maps/L_Main");
+	const FString Level = TEXT("/Game/Maps/L_Main");
+	WriteFile(Root / TEXT("Content/Maps/L_Main.umap"));
+	WriteFile(Root / TEXT("Content/Maps/L_Main/Sub.umap"));
+	WriteFile(Ext / TEXT("0/AB/Actor.uasset"));
+	WriteFile(Ext / TEXT("1/CD/Other.uasset"));
+	WriteFile(Ext / TEXT("1/CD/NotCounted.umap"));
+	WriteFile(Ext / TEXT("Sub/2/EF/SubActor.uasset")); // belongs to /Game/Maps/L_Main/Sub
+	WriteFile(Root / TEXT("Content/__ExternalActors__/Maps/Deleted/0/AB/Left.uasset"));
+	WriteFile(Root / TEXT("Content/__ExternalObjects__/Maps/L_Main/0/AB/Folder.uasset"));
+	const FString DbPath = Root / TEXT(".gameiq/index.db");
+	GameIQQuery::SetDbPathOverrideForTests(DbPath);
+	ON_SCOPE_EXIT { GameIQQuery::SetDbPathOverrideForTests(FString()); };
+
+	const TSharedPtr<FJsonValue> Main = Entity(TEXT("asset:/Game/Maps/L_Main"), TEXT("asset"), TEXT("L_Main"));
+	const TSharedPtr<FJsonValue> Sub = Entity(TEXT("asset:/Game/Maps/L_Main/Sub"), TEXT("asset"), TEXT("Sub"));
+	const TSet<FString> Actors = { Pkg / TEXT("0/AB/Actor"), Pkg / TEXT("Sub/2/EF/SubActor") };
+	const TSet<FString> Others = { Pkg / TEXT("1/CD/Other") };
+	auto Record = [&](const FString& Of, const TSet<FString>& Read, const TSet<FString>& NotActors, bool bShallow = false) -> TSharedPtr<FJsonValue>
+	{
+		return MakeShared<FJsonValueObject>(GameIQDiskGap::MakeExternalRecord(Root, Of, Read, NotActors, bShallow));
+	};
+	auto Write = [&](TFunctionRef<bool(FGameIQStore&)> Do)
+	{
+		FGameIQStore Store;
+		TestTrue(TEXT("write"), Store.OpenAtPath(DbPath) && Do(Store));
+		Store.Close();
+	};
+	auto Ingest = [&](const TArray<TSharedPtr<FJsonValue>>& Edges)
+	{
+		Write([&](FGameIQStore& Store) { return Store.IngestProducer(TEXT("test"), { Main, Sub }, Edges, {}); });
+	};
+	const TSharedPtr<FJsonValue> SubRecord = Record(Level / TEXT("Sub"), Actors, {});
+	// Expect: a text Doctor's answer must contain; empty = healthy. A gap also makes the next build read the level.
+	auto Check = [&](const TCHAR* Case, const FString& Expect, bool bHealthy = false)
+	{
+		const FString Json = GameIQQuery::Doctor();
+		const TSharedPtr<FJsonValue> Result = ParseResult(Json);
+		if (!TestTrue(FString::Printf(TEXT("%s: answer"), Case), Result.IsValid())) { return; }
+		TestEqual(FString::Printf(TEXT("%s: healthy"), Case), Result->AsObject()->GetBoolField(TEXT("healthy")), bHealthy);
+		TestTrue(FString::Printf(TEXT("%s: says '%s'"), Case, *Expect), Json.Contains(Expect));
+		FSQLiteDatabase Db;
+		if (!TestTrue(TEXT("open"), Db.Open(*DbPath, ESQLiteDatabaseOpenMode::ReadOnly))) { return; }
+		const bool bSkipped = GameIQDiskGap::ExternalGap(GameIQDiskGap::LevelExternal(Root, Level),
+			GameIQDiskGap::ReadExternalRecords(Db).FindRef(Level)).IsEmpty();
+		Db.Close();
+		TestEqual(FString::Printf(TEXT("%s: an unchanged level is skipped"), Case), bSkipped, Expect.IsEmpty());
+	};
+
+	Ingest({ SubRecord });
+	Check(TEXT("older index"), TEXT("/Game/Maps/L_Main: 2 on disk, no complete record"));
+
+	const TSharedPtr<FJsonValue> Good = Record(Level, Actors, Others);
+	Ingest({ Good, SubRecord });
+	Check(TEXT("healthy"), FString(), true);
+	{
+		const TSharedPtr<FJsonObject> External = ParseResult(GameIQQuery::Doctor())->AsObject()->GetObjectField(TEXT("externalActors"));
+		TestEqual(TEXT("packages, without the .umap"), External->GetIntegerField(TEXT("diskPackages")), 3);
+		TestEqual(TEXT("not an actor"), External->GetIntegerField(TEXT("notActors")), 1);
+		TestEqual(TEXT("deleted level"), External->GetIntegerField(TEXT("withoutLevel")), 1);
+	}
+	// The records are no relations: no query counts or lists them.
+	TestEqual(TEXT("doctor's edge total"), ParseResult(GameIQQuery::Doctor())->AsObject()->GetIntegerField(TEXT("edges")), 0);
+	TestFalse(TEXT("project_stats"), GameIQQuery::ProjectStats(TEXT("edges")).Contains(TEXT("external-packages")));
+	TestFalse(TEXT("references"), GameIQQuery::References(TEXT("asset:/Game/Maps/L_Main"), TEXT("out"), 1, FString(), FString(), 50, 0).Contains(TEXT("external-packages")));
+	const FString Snapshot = ParseResult(GameIQSnapshots::Create(TEXT("external"), TEXT("{}")))->AsObject()->GetStringField(TEXT("id"));
+
+	Ingest({ Record(Level, Actors, {}), SubRecord });
+	Check(TEXT("one package did not load"), TEXT("/Game/Maps/L_Main: 1 did not load, repair and rebuild: /Game/__ExternalActors__/Maps/L_Main/1/CD/Other"));
+	TestFalse(TEXT("changes"), GameIQSnapshots::Changes(Snapshot, TEXT("current"), FString(), FString(), 50, 0).Contains(TEXT("external-packages")));
+
+	Ingest({ Record(Level, {}, {}, /*bShallow=*/true), SubRecord });
+	Check(TEXT("shallow level"), TEXT("/Game/Maps/L_Main: 2 under shallowPaths, never read"), true);
+
+	// The save hook's patch: the level's rows go, only the resident ones come back.
+	Ingest({ Good, SubRecord });
+	Write([&](FGameIQStore& Store) { return Store.Patch({}, { Main }, {}, {}, TEXT("test")); });
+	Check(TEXT("save hook"), TEXT("/Game/Maps/L_Main: 2 on disk, no complete record"));
+	Write([&](FGameIQStore& Store) { return Store.PatchProducerScoped({ TEXT("asset:/Game/Maps/L_Main") }, { Main }, { Good }, {}, TEXT("test")); });
+	Check(TEXT("next incremental build"), FString(), true);
+
+	WriteFile(Ext / TEXT("3/GH/Added.uasset"));
+	Check(TEXT("package added"), TEXT("/Game/Maps/L_Main: 3 on disk, 2 at the last build"));
+	IFileManager::Get().Delete(*(Ext / TEXT("3/GH/Added.uasset")));
+	IFileManager::Get().Move(*(Ext / TEXT("0/AB/Moved.uasset")), *(Ext / TEXT("0/AB/Actor.uasset")));
+	Check(TEXT("package replaced"), TEXT("/Game/Maps/L_Main: 2 on disk, 2 at the last build, not the same"));
 	return true;
 }
 

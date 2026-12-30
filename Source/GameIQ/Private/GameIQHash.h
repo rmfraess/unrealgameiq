@@ -7,9 +7,12 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Engine/Level.h"
+#include "Engine/World.h"
 #include "HAL/FileManager.h"
 #include "IO/IoHash.h"
 #include "Misc/FileHelper.h"
+#include "Misc/SecureHash.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -29,7 +32,7 @@
  */
 namespace GameIQHash
 {
-	inline constexpr int32 CacheSchemaVersion = 2; // v2: sig-only + dbGeneration (v1 carried full rows)
+	inline constexpr int32 CacheSchemaVersion = 3; // v2: sig-only + dbGeneration (v1 carried full rows); v3: re-extract levels for actor positions + external package records
 
 	/** Stable Game IQ id for an asset from its package name, with no load required — matches
 	 *  the `asset:%s` format used by the loaded-object AssetIdOf() and GameIQSaveHook.cpp. */
@@ -44,13 +47,27 @@ namespace GameIQHash
 	 * IAssetRegistry::GetAssetPackageDataCopy (no UObject load). Returns an empty string if
 	 * unknown (package data missing, or a zero hash) — callers must treat an empty signature as
 	 * "always changed" so an asset Game IQ can't confidently fingerprint is never wrongly skipped.
+	 * A level's covers its external actor packages: changing one leaves the .umap as it is.
 	 */
 	inline FString ComputeChangeSignature(IAssetRegistry& AR, const FAssetData& Data)
 	{
 		const TOptional<FAssetPackageData> PackageData = AR.GetAssetPackageDataCopy(Data.PackageName);
 		if (!PackageData.IsSet()) { return FString(); }
 		const FIoHash Hash = PackageData->GetPackageSavedHash();
-		return Hash.IsZero() ? FString() : LexToString(Hash);
+		if (Hash.IsZero()) { return FString(); }
+		if (Data.AssetClassPath != UWorld::StaticClass()->GetClassPathName()) { return LexToString(Hash); }
+
+		TArray<FAssetData> External;
+		AR.GetAssetsByPath(FName(*ULevel::GetExternalActorsPath(Data.PackageName.ToString())), External, /*bRecursive=*/true);
+		TArray<FString> Lines;
+		for (const FAssetData& Actor : External)
+		{
+			const FString Sig = ComputeChangeSignature(AR, Actor);
+			if (Sig.IsEmpty()) { return FString(); }
+			Lines.Add(Actor.PackageName.ToString() + TEXT("|") + Sig);
+		}
+		Lines.Sort();
+		return Lines.Num() == 0 ? LexToString(Hash) : LexToString(Hash) + TEXT("+") + FMD5::HashAnsiString(*FString::Join(Lines, TEXT("\n")));
 	}
 
 	/**

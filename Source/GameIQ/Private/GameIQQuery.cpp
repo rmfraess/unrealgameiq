@@ -42,12 +42,14 @@ namespace
 		if (Db.Open(*Path, ESQLiteDatabaseOpenMode::ReadOnly))
 		{
 			Db.Execute(TEXT("PRAGMA busy_timeout=2000;"));
+			GameIQDiskGap::HideExternalRecords(Db);
 			return true;
 		}
 		const FString RoErr = Db.GetLastError();
 		if (Db.Open(*Path, ESQLiteDatabaseOpenMode::ReadWrite))
 		{
 			Db.Execute(TEXT("PRAGMA busy_timeout=2000;"));
+			GameIQDiskGap::HideExternalRecords(Db);
 			return true;
 		}
 		OutError = FString::Printf(TEXT("failed to open index %s (ro: %s; rw: %s)"),
@@ -1859,7 +1861,8 @@ FString GameIQQuery::Doctor()
 				while (Stmt.Step() == ESQLitePreparedStatementStepResult::Row) { Indexed.Add(ColStr(Stmt, TEXT("pkg"))); }
 			}
 		}
-		const TSharedRef<FJsonObject> Gap = GameIQDiskGap::Compare(ProjectRoot, Indexed);
+		const GameIQDiskGap::FDisk Disk = GameIQDiskGap::DiskPackages(ProjectRoot);
+		const TSharedRef<FJsonObject> Gap = GameIQDiskGap::Compare(Disk.Assets, Indexed);
 		Payload->SetObjectField(TEXT("diskVsIndex"), Gap);
 		const int32 Missing = static_cast<int32>(Gap->GetNumberField(TEXT("missingFromIndex")));
 		const int32 Gone = static_cast<int32>(Gap->GetNumberField(TEXT("goneFromDisk")));
@@ -1876,6 +1879,8 @@ FString GameIQQuery::Doctor()
 				TEXT("%d indexed assets no longer exist on disk (see diskVsIndex.goneSample) — the startup catch-up scan "
 				     "or GameIQ.Rebuild removes them"), Gone));
 		}
+		Payload->SetObjectField(TEXT("externalActors"),
+			GameIQDiskGap::CompareExternal(Disk, GameIQDiskGap::ReadExternalRecords(Db), Problems));
 	}
 
 	// Docs freshness (issue #29): the docs extract is stamped with a fingerprint of the doc files.
